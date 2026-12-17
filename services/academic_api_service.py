@@ -148,8 +148,11 @@ def search_crossref(
 
             year = None
             issued = (item.get("issued") or {}).get("date-parts") or [[]]
-            if issued and issued[0]:
-                year = int(issued[0][0])
+            if issued and issued[0] and issued[0][0] is not None:
+                try:
+                    year = int(issued[0][0])
+                except (TypeError, ValueError):
+                    year = None
 
             doi = item.get("DOI") or ""
             venue_list = item.get("container-title") or []
