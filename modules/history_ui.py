@@ -17,6 +17,8 @@ from services.history_service import (
     delete_summary,
     delete_uploaded_paper,
     get_conversation_messages,
+    get_paper_pdf_bytes,
+    get_recently_viewed_papers,
     get_saved_research,
     get_user_analyses,
     get_user_conversations,
@@ -52,10 +54,11 @@ def render_history_page(user) -> None:
     date_q = f2.text_input("Filter by Date (YYYY-MM-DD)")
     cat_q = f3.selectbox(
         "Category",
-        ["All", "Uploaded Papers", "Summaries", "Analyses", "Research Gaps", "Chatbot", "API Searches", "Dashboard Snapshots"],
+        ["All", "Uploaded Papers", "Recently Viewed", "Summaries", "Analyses", "Research Gaps", "Chatbot", "API Searches", "Dashboard Snapshots"],
     )
 
     papers = get_user_papers(user.id)
+    recently_viewed = get_recently_viewed_papers(user.id)
     summaries = get_user_summaries(user.id)
     analyses = get_user_analyses(user.id)
     gaps = get_user_gaps(user.id)
@@ -71,15 +74,33 @@ def render_history_page(user) -> None:
                 continue
             with st.expander(f"{p.get('title') or fname} — {p['created_at'].strftime('%Y-%m-%d %H:%M') if p.get('created_at') else ''}"):
                 st.write(f"File: `{fname}` | Pages: {p.get('pages')} | Field: {p.get('research_field')}")
-                c1, c2 = st.columns(2)
+                c1, c2, c3 = st.columns(3)
                 if c1.button("Reopen in Analysis", key=f"h_reopen_{p['id']}"):
                     st.session_state["selected_paper_name"] = fname
                     st.session_state["nav_page"] = "Research Analysis"
                     st.rerun()
-                if c2.button("Delete Paper", key=f"h_del_p_{p['id']}"):
+                pdf_raw = get_paper_pdf_bytes(user.id, p["id"])
+                if pdf_raw:
+                    c2.download_button(
+                        "Download PDF",
+                        data=pdf_raw,
+                        file_name=fname,
+                        mime="application/pdf",
+                        key=f"h_dl_{p['id']}",
+                    )
+                if c3.button("Delete Paper", key=f"h_del_p_{p['id']}"):
                     delete_paper_from_rag(user.id, p["id"])
                     delete_uploaded_paper(user.id, p["id"])
                     st.rerun()
+
+    # 1b. Recently Viewed Papers
+    if cat_q in ("All", "Recently Viewed"):
+        st.write(f"### 👁️ Recently Viewed Papers ({len(recently_viewed)})")
+        if recently_viewed:
+            rv_df = pd.DataFrame(recently_viewed)
+            st.dataframe(rv_df, width="stretch", hide_index=True)
+        else:
+            st.caption("Open a paper in Summary or Analysis to track recently viewed papers.")
 
     # 2. Summaries
     if cat_q in ("All", "Summaries"):

@@ -3,11 +3,12 @@
 import streamlit as st
 
 from config import APP_NAME, APP_TAGLINE, DATABASE_URL, DEFAULT_OLLAMA_MODEL
+from database.db import check_db_health
 from services.auth_service import (
     authenticate_user,
     change_user_password,
-    clear_remember_token,
     create_password_reset_token,
+    logout_user,
     register_user,
     reset_password_with_token,
     update_user_profile,
@@ -16,17 +17,18 @@ from services.auth_service import (
 from services.rag_service import check_ollama_status, get_embedding_backend_name
 
 
-def _set_logged_in_user(user, remember_token=None):
+def _set_logged_in_user(user, session_token=None):
     st.session_state["user_id"] = user.id
     st.session_state["user_name"] = user.full_name
     st.session_state["username"] = user.username
     st.session_state["user_email"] = user.email
+    st.session_state["user_role"] = user.role
     st.session_state["theme"] = user.theme_preference or "light"
     st.session_state["preferred_model"] = user.preferred_model or DEFAULT_OLLAMA_MODEL
-    if remember_token:
-        st.session_state["remember_token"] = remember_token
+    if session_token:
+        st.session_state["remember_token"] = session_token
         try:
-            st.query_params["session_token"] = remember_token
+            st.query_params["session_token"] = session_token
         except Exception:
             pass
 
@@ -40,8 +42,8 @@ def render_login_register_page() -> None:
                 {APP_TAGLINE} — Secure Researcher Portal
             </p>
             <p style="margin:0.65rem 0 0 0; color:#CBD5E1; font-size:0.9rem;">
-                Sign in to access your private research library, AI RAG assistant (ResearchMate AI),
-                live academic discovery, research gap intelligence, and analytics history.
+                Sign in to access your persistent research library, PDF analyzer, ResearchMate AI RAG assistant,
+                live academic paper explorer, and analytics history.
             </p>
         </div>
         """,
@@ -58,7 +60,7 @@ def render_login_register_page() -> None:
     if col_b.button("📝 New User Registration", width="stretch", type="primary" if st.session_state["auth_mode"] == "Register" else "secondary"):
         st.session_state["auth_mode"] = "Register"
         st.rerun()
-    if col_c.button("🔑 Forgot Password", width="stretch", type="primary" if st.session_state["auth_mode"] == "Forgot" else "secondary"):
+    if col_c.button("🔑 Forgot / Recover Password", width="stretch", type="primary" if st.session_state["auth_mode"] == "Forgot" else "secondary"):
         st.session_state["auth_mode"] = "Forgot"
         st.rerun()
 
@@ -69,31 +71,32 @@ def render_login_register_page() -> None:
             st.subheader("Sign In to Your Research Workspace")
             identifier = st.text_input("Email or Username", placeholder="researcher@university.edu or username")
             password = st.text_input("Password", type="password", placeholder="Enter your password")
-            remember_me = st.checkbox("Remember me on this browser", value=True)
+            remember_me = st.checkbox("Keep me signed in across browser refreshes", value=True)
             submitted = st.form_submit_button("Login", type="primary", width="stretch")
 
         if submitted:
-            ok, msg, user, remember_token = authenticate_user(identifier, password, remember_me=remember_me)
+            ok, msg, user, session_token = authenticate_user(identifier, password, remember_me=remember_me)
             if ok and user:
-                _set_logged_in_user(user, remember_token)
+                _set_logged_in_user(user, session_token)
                 st.success(msg)
                 st.session_state["nav_page"] = "Main Dashboard"
                 st.rerun()
             else:
                 st.error(msg)
+                st.caption("If you registered earlier before a password change or forgot your credentials, use **Forgot / Recover Password** below.")
 
         c1, c2 = st.columns(2)
         if c1.button("Need an account? Register here"):
             st.session_state["auth_mode"] = "Register"
             st.rerun()
-        if c2.button("Forgot your password?"):
+        if c2.button("Forgot password / Recover existing account"):
             st.session_state["auth_mode"] = "Forgot"
             st.rerun()
 
     elif mode == "Register":
         with st.form("register_form"):
             st.subheader("Create Researcher Account")
-            full_name = st.text_input("Full Name *", placeholder="e.g., Dr. A. Sharma")
+            full_name = st.text_input("Full Name *", placeholder="e.g., G. Praveen")
             email = st.text_input("Email Address *", placeholder="name@domain.com")
             username = st.text_input("Username *", placeholder="3-40 chars (letters, numbers, . _ -)")
             affiliation = st.text_input("Institution / Department (Optional)", placeholder="B.Tech IT / Research Lab")
@@ -118,13 +121,22 @@ def render_login_register_page() -> None:
                 st.session_state["auth_mode"] = "Login"
             else:
                 st.error(msg)
+                if "already exists" in msg.lower():
+                    c_l, c_r = st.columns(2)
+                    if c_l.button("Go to Login"):
+                        st.session_state["auth_mode"] = "Login"
+                        st.rerun()
+                    if c_r.button("Reset Password for This Email"):
+                        st.session_state["auth_mode"] = "Forgot"
+                        st.rerun()
 
         if st.button("Already registered? Go to Login"):
             st.session_state["auth_mode"] = "Login"
             st.rerun()
 
     else:
-        st.subheader("Reset Forgotten Password")
+        st.subheader("Recover or Reset Account Password")
+        st.caption("Generates a 30-minute one-time verification code to securely reset your password without exposing existing credentials.")
         with st.form("forgot_request_form"):
             reset_ident = st.text_input("Registered Email or Username")
             req_btn = st.form_submit_button("Generate Reset Code")
@@ -132,7 +144,7 @@ def render_login_register_page() -> None:
             ok, msg, code = create_password_reset_token(reset_ident)
             if ok and code:
                 st.success(msg)
-                st.info(f"Local Verification Code (demo mode): **{code}**")
+                st.info(f"Verification Code: **{code}** (enter below within 30 minutes)")
             else:
                 st.error(msg)
 
@@ -205,7 +217,7 @@ def render_settings_page(user) -> None:
             index=0 if st.session_state.get("theme", user.theme_preference) == "light" else 1,
         )
         preferred_model = st.text_input(
-            "Default Ollama Model",
+            "Default AI / Ollama Model",
             value=st.session_state.get("preferred_model", user.preferred_model or DEFAULT_OLLAMA_MODEL),
         )
         save_settings = st.form_submit_button("Save Settings", type="primary")
@@ -221,28 +233,37 @@ def render_settings_page(user) -> None:
             st.error(msg)
 
     st.divider()
-    st.write("### Service Status")
+    st.write("### Production Health & AI Status")
+    db_ok, db_msg = check_db_health()
+    if db_ok:
+        st.success(f"Database: {db_msg}")
+    else:
+        st.error(db_msg)
+
     online, status_msg, models = check_ollama_status(st.session_state.get("preferred_model", DEFAULT_OLLAMA_MODEL))
     if online:
-        st.success(f"Ollama: {status_msg}")
+        st.success(f"AI Backend: {status_msg}")
         if models:
-            st.caption(f"Available local models: {', '.join(models)}")
+            st.caption(f"Available models: {', '.join(models)}")
     else:
-        st.warning(f"Ollama: {status_msg} (AI features gracefully fall back to grounded extraction.)")
+        st.warning(f"AI Backend: {status_msg} (Extractive PDF & RAG retrieval fallback remains active.)")
 
     st.info(f"**RAG Embedding Backend:** {get_embedding_backend_name()}")
-    db_display = "SQLite (PostgreSQL-ready SQLAlchemy)" if DATABASE_URL.startswith("sqlite") else "PostgreSQL"
-    st.info(f"**Database Engine:** {db_display}")
+    if DATABASE_URL.startswith("sqlite"):
+        st.warning("Running on local SQLite. Set `DATABASE_URL` to PostgreSQL in Render Environment for persistent production storage.")
+    else:
+        st.success("PostgreSQL persistent database active.")
 
 
 def handle_logout(user) -> None:
     if user:
-        clear_remember_token(user.id)
+        logout_user(user.id, signed_token=st.session_state.get("remember_token"))
     for key in [
         "user_id",
         "user_name",
         "username",
         "user_email",
+        "user_role",
         "remember_token",
         "papers",
         "active_conversation_id",

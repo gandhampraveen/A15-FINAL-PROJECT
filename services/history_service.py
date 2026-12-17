@@ -1,21 +1,33 @@
-"""User-isolated persistence and history CRUD operations."""
+"""User-isolated persistence across all 13 domain tables and history CRUD."""
 
 import json
 import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from database.db import get_session
 from database.models import (
-    ChatHistory,
+    AIChatHistory,
     DashboardHistory,
+    PaperAuthor,
+    PaperCategory,
     PaperMetadata,
     ResearchAnalysis,
     ResearchGap,
+    ResearchKeyword,
+    ResearchPaper,
     ResearchSummary,
-    SavedResearch,
-    SearchHistory,
-    UploadedPaper,
+    ResearchTrend,
+    UploadedFile,
+    UploadedFileRecord,
+    UserSearchHistory,
 )
+from services.notification_service import log_user_activity
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
 
 
 def _loads(raw: Optional[str], default: Any) -> Any:
@@ -28,7 +40,7 @@ def _loads(raw: Optional[str], default: Any) -> Any:
 
 
 # ============================================================
-# UPLOADED PAPERS & METADATA
+# UPLOADED FILES, RESEARCH PAPERS, AUTHORS, CATEGORIES & KEYWORDS
 # ============================================================
 
 def save_uploaded_paper(
@@ -42,112 +54,319 @@ def save_uploaded_paper(
     pages: List[Dict[str, Any]],
     metadata: Dict[str, Any],
     is_indexed: bool = False,
+    file_bytes: Optional[bytes] = None,
 ) -> int:
+    """Persist PDF bytes, file metadata, Research_Papers, Authors, Categories, and Keywords transactionally."""
+    sections = metadata.get("sections") or {}
+    authors_list = [a.strip() for a in (metadata.get("authors") or []) if a and a.strip()]
+    topics_list = [t.strip() for t in (metadata.get("topics") or []) if t and t.strip()]
+    keywords_list = [k.strip() for k in (metadata.get("keywords") or topics_list) if k and k.strip()]
+    field = metadata.get("research_domain") or metadata.get("research_field") or "Computer Science"
+
     with get_session() as session:
         existing = (
-            session.query(UploadedPaper)
-            .filter(UploadedPaper.user_id == user_id, UploadedPaper.filename == filename)
+            session.query(UploadedFile)
+            .filter(UploadedFile.user_id == user_id, UploadedFile.filename == filename)
             .first()
         )
         if existing:
             existing.file_hash = file_hash
             existing.file_path = file_path
+            if file_bytes is not None:
+                existing.file_bytes = file_bytes
             existing.file_size = file_size
             existing.page_count = page_count
             existing.full_text = full_text
             existing.pages_json = json.dumps(pages)
             existing.is_indexed = is_indexed
             paper_id = existing.id
-            meta_row = (
-                session.query(PaperMetadata)
-                .filter(PaperMetadata.user_id == user_id, PaperMetadata.paper_id == paper_id)
-                .first()
+        else:
+            paper = UploadedFile(
+                user_id=user_id,
+                filename=filename,
+                file_hash=file_hash,
+                file_path=file_path,
+                file_bytes=file_bytes,
+                file_size=file_size,
+                page_count=page_count,
+                full_text=full_text,
+                pages_json=json.dumps(pages),
+                is_indexed=is_indexed,
             )
-            if meta_row:
-                meta_row.title = metadata.get("title", filename)
-                meta_row.authors_json = json.dumps(metadata.get("authors", []))
-                meta_row.abstract = metadata.get("abstract", "")
-                meta_row.publication_year = metadata.get("publication_year")
-                meta_row.journal_or_venue = metadata.get("journal_or_venue", "")
-                meta_row.doi = metadata.get("doi", "")
-                meta_row.topics_json = json.dumps(metadata.get("topics", []))
-                meta_row.research_field = metadata.get("research_field", "Computer Science")
-            return paper_id
+            session.add(paper)
+            session.flush()
+            paper_id = paper.id
 
-        paper = UploadedPaper(
-            user_id=user_id,
-            filename=filename,
-            file_hash=file_hash,
-            file_path=file_path,
-            file_size=file_size,
-            page_count=page_count,
-            full_text=full_text,
-            pages_json=json.dumps(pages),
-            is_indexed=is_indexed,
-        )
-        session.add(paper)
-        session.flush()
+            session.add(UploadedFileRecord(
+                user_id=user_id,
+                paper_id=paper_id,
+                original_filename=filename,
+                file_hash=file_hash,
+                file_size=file_size,
+                storage_backend="database" if file_bytes is not None else "filesystem",
+                storage_key=file_path,
+            ))
 
-        meta = PaperMetadata(
-            user_id=user_id,
-            paper_id=paper.id,
-            title=metadata.get("title", filename),
-            authors_json=json.dumps(metadata.get("authors", [])),
-            abstract=metadata.get("abstract", ""),
-            publication_year=metadata.get("publication_year"),
-            journal_or_venue=metadata.get("journal_or_venue", ""),
-            doi=metadata.get("doi", ""),
-            citation_count=metadata.get("citation_count"),
-            topics_json=json.dumps(metadata.get("topics", [])),
-            research_field=metadata.get("research_field", "Computer Science"),
-            source=metadata.get("source", "Uploaded PDF"),
-            paper_url=metadata.get("paper_url", ""),
-            pdf_url=metadata.get("pdf_url", ""),
+        # Keep Paper_Metadata synchronized
+        meta_row = (
+            session.query(PaperMetadata)
+            .filter(PaperMetadata.user_id == user_id, PaperMetadata.paper_id == paper_id)
+            .first()
         )
-        session.add(meta)
-        return paper.id
+        if meta_row:
+            meta_row.title = metadata.get("title", filename)
+            meta_row.authors_json = json.dumps(authors_list)
+            meta_row.abstract = metadata.get("abstract", "")
+            meta_row.publication_year = metadata.get("publication_year")
+            meta_row.journal_or_venue = metadata.get("journal_or_venue", "")
+            meta_row.doi = metadata.get("doi", "")
+            meta_row.topics_json = json.dumps(topics_list)
+            meta_row.research_field = field
+        else:
+            session.add(PaperMetadata(
+                user_id=user_id,
+                paper_id=paper_id,
+                title=metadata.get("title", filename),
+                authors_json=json.dumps(authors_list),
+                abstract=metadata.get("abstract", ""),
+                publication_year=metadata.get("publication_year"),
+                journal_or_venue=metadata.get("journal_or_venue", ""),
+                doi=metadata.get("doi", ""),
+                citation_count=metadata.get("citation_count"),
+                topics_json=json.dumps(topics_list),
+                research_field=field,
+                source=metadata.get("source", "Uploaded PDF"),
+                paper_url=metadata.get("paper_url", ""),
+                pdf_url=metadata.get("pdf_url", ""),
+            ))
+
+        # Keep normalized Research_Papers + Authors + Categories + Keywords synchronized
+        rp = (
+            session.query(ResearchPaper)
+            .filter(ResearchPaper.user_id == user_id, ResearchPaper.uploaded_file_id == paper_id)
+            .first()
+        )
+        if not rp:
+            rp = ResearchPaper(
+                user_id=user_id,
+                uploaded_file_id=paper_id,
+                external_id=f"upload:{file_hash[:16]}",
+                title=(metadata.get("title") or filename)[:500],
+            )
+            session.add(rp)
+            session.flush()
+
+        rp.title = (metadata.get("title") or filename)[:500]
+        rp.abstract = metadata.get("abstract") or sections.get("abstract") or ""
+        rp.introduction = sections.get("introduction") or ""
+        rp.methodology = sections.get("methodology") or ""
+        rp.results = sections.get("results") or ""
+        rp.conclusion = sections.get("conclusion") or ""
+        rp.references_text = sections.get("references") or ""
+        rp.publication_year = metadata.get("publication_year")
+        rp.journal_or_venue = (metadata.get("journal_or_venue") or "")[:300]
+        rp.doi = (metadata.get("doi") or "")[:200]
+        rp.citation_count = metadata.get("citation_count")
+        rp.research_domain = field[:120]
+        rp.source = (metadata.get("source") or "Uploaded PDF")[:80]
+        rp.paper_url = (metadata.get("paper_url") or "")[:500]
+        rp.pdf_url = (metadata.get("pdf_url") or "")[:500]
+        rp.in_library = True
+
+        # Replace normalized child rows cleanly
+        session.query(PaperAuthor).filter(PaperAuthor.research_paper_id == rp.id).delete()
+        for idx, author_name in enumerate(authors_list, start=1):
+            session.add(PaperAuthor(
+                user_id=user_id,
+                research_paper_id=rp.id,
+                author_name=author_name[:200],
+                author_order=idx,
+            ))
+
+        session.query(PaperCategory).filter(PaperCategory.research_paper_id == rp.id).delete()
+        session.add(PaperCategory(user_id=user_id, research_paper_id=rp.id, category_name=field[:150]))
+        for t in topics_list[:8]:
+            if t != field:
+                session.add(PaperCategory(user_id=user_id, research_paper_id=rp.id, category_name=t[:150]))
+
+        session.query(ResearchKeyword).filter(ResearchKeyword.research_paper_id == rp.id).delete()
+        for kw in keywords_list[:15]:
+            session.add(ResearchKeyword(user_id=user_id, research_paper_id=rp.id, keyword=kw[:150]))
+
+    log_user_activity(
+        event_type="PDF Upload",
+        user_id=user_id,
+        status="success",
+        details=f"Saved PDF '{filename}' ({page_count} pages, {file_size} bytes)",
+    )
+    return paper_id
+
+
+def update_paper_metadata(
+    user_id: int,
+    paper_id: int,
+    title: str,
+    authors: List[str],
+    abstract: str,
+    keywords: List[str],
+    publication_year: Optional[int],
+    journal_or_venue: str,
+    doi: str,
+    research_domain: str,
+) -> bool:
+    """Allow users to manually edit extracted PDF metadata."""
+    with get_session() as session:
+        meta_row = (
+            session.query(PaperMetadata)
+            .filter(PaperMetadata.user_id == user_id, PaperMetadata.paper_id == paper_id)
+            .first()
+        )
+        if not meta_row:
+            return False
+        meta_row.title = title.strip()[:500]
+        meta_row.authors_json = json.dumps(authors)
+        meta_row.abstract = abstract.strip()
+        meta_row.topics_json = json.dumps(keywords)
+        meta_row.publication_year = publication_year
+        meta_row.journal_or_venue = journal_or_venue.strip()[:300]
+        meta_row.doi = doi.strip()[:200]
+        meta_row.research_field = research_domain.strip()[:120]
+
+        rp = (
+            session.query(ResearchPaper)
+            .filter(ResearchPaper.user_id == user_id, ResearchPaper.uploaded_file_id == paper_id)
+            .first()
+        )
+        if rp:
+            rp.title = meta_row.title
+            rp.abstract = meta_row.abstract
+            rp.publication_year = publication_year
+            rp.journal_or_venue = meta_row.journal_or_venue
+            rp.doi = meta_row.doi
+            rp.research_domain = meta_row.research_field
+
+            session.query(PaperAuthor).filter(PaperAuthor.research_paper_id == rp.id).delete()
+            for idx, a in enumerate(authors, start=1):
+                session.add(PaperAuthor(user_id=user_id, research_paper_id=rp.id, author_name=a[:200], author_order=idx))
+
+            session.query(ResearchKeyword).filter(ResearchKeyword.research_paper_id == rp.id).delete()
+            for kw in keywords:
+                session.add(ResearchKeyword(user_id=user_id, research_paper_id=rp.id, keyword=kw[:150]))
+        return True
+
+
+def get_paper_pdf_bytes(user_id: int, paper_id: int) -> Optional[bytes]:
+    """Fetch original PDF bytes from PostgreSQL/DB binary storage or local path fallback."""
+    with get_session() as session:
+        paper = (
+            session.query(UploadedFile)
+            .filter(UploadedFile.user_id == user_id, UploadedFile.id == paper_id)
+            .first()
+        )
+        if not paper:
+            return None
+        if paper.file_bytes:
+            return bytes(paper.file_bytes)
+        if paper.file_path and Path(paper.file_path).exists():
+            return Path(paper.file_path).read_bytes()
+        return None
+
+
+def check_duplicate_upload_hash(user_id: int, file_hash: str) -> Optional[str]:
+    with get_session() as session:
+        row = (
+            session.query(UploadedFile)
+            .filter(UploadedFile.user_id == user_id, UploadedFile.file_hash == file_hash)
+            .first()
+        )
+        return row.filename if row else None
 
 
 def mark_paper_indexed(user_id: int, paper_id: int, indexed: bool = True) -> None:
     with get_session() as session:
         paper = (
-            session.query(UploadedPaper)
-            .filter(UploadedPaper.user_id == user_id, UploadedPaper.id == paper_id)
+            session.query(UploadedFile)
+            .filter(UploadedFile.user_id == user_id, UploadedFile.id == paper_id)
             .first()
         )
         if paper:
             paper.is_indexed = indexed
 
 
+def record_paper_view(user_id: int, paper_id: Optional[int] = None, research_paper_id: Optional[int] = None) -> None:
+    with get_session() as session:
+        rp = None
+        if research_paper_id:
+            rp = session.query(ResearchPaper).filter(ResearchPaper.user_id == user_id, ResearchPaper.id == research_paper_id).first()
+        elif paper_id:
+            rp = session.query(ResearchPaper).filter(ResearchPaper.user_id == user_id, ResearchPaper.uploaded_file_id == paper_id).first()
+        if rp:
+            rp.last_viewed_at = _utcnow()
+
+
+def get_recently_viewed_papers(user_id: int, limit: int = 10) -> List[Dict[str, Any]]:
+    with get_session() as session:
+        rows = (
+            session.query(ResearchPaper)
+            .filter(ResearchPaper.user_id == user_id, ResearchPaper.last_viewed_at.isnot(None))
+            .order_by(ResearchPaper.last_viewed_at.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "id": r.id,
+                "uploaded_file_id": r.uploaded_file_id,
+                "title": r.title,
+                "research_domain": r.research_domain,
+                "publication_year": r.publication_year,
+                "last_viewed_at": r.last_viewed_at,
+            }
+            for r in rows
+        ]
+
+
 def get_user_papers(user_id: int) -> Dict[str, Dict[str, Any]]:
-    """Return user's uploaded papers keyed by filename (compatible with existing app)."""
+    """Return user's uploaded papers keyed by filename."""
     with get_session() as session:
         papers = (
-            session.query(UploadedPaper)
-            .filter(UploadedPaper.user_id == user_id)
-            .order_by(UploadedPaper.created_at.desc())
+            session.query(UploadedFile)
+            .filter(UploadedFile.user_id == user_id)
+            .order_by(UploadedFile.created_at.desc())
             .all()
         )
         metas = {
             m.paper_id: m
             for m in session.query(PaperMetadata).filter(PaperMetadata.user_id == user_id).all()
         }
+        rps = {
+            r.uploaded_file_id: r
+            for r in session.query(ResearchPaper).filter(ResearchPaper.user_id == user_id, ResearchPaper.uploaded_file_id.isnot(None)).all()
+        }
         result: Dict[str, Dict[str, Any]] = {}
         for p in papers:
             m = metas.get(p.id)
+            rp = rps.get(p.id)
             result[p.filename] = {
                 "id": p.id,
+                "research_paper_id": rp.id if rp else None,
                 "filename": p.filename,
                 "text": p.full_text,
                 "pages": p.page_count,
                 "page_texts": _loads(p.pages_json, []),
                 "file_path": p.file_path,
                 "file_size": p.file_size,
+                "has_binary": bool(p.file_bytes),
                 "is_indexed": p.is_indexed,
                 "created_at": p.created_at,
                 "title": m.title if m else p.filename,
                 "authors": _loads(m.authors_json, []) if m else [],
                 "abstract": m.abstract if m else "",
+                "introduction": rp.introduction if rp else "",
+                "methodology": rp.methodology if rp else "",
+                "results": rp.results if rp else "",
+                "conclusion": rp.conclusion if rp else "",
+                "references": rp.references_text if rp else "",
                 "publication_year": m.publication_year if m else None,
                 "journal_or_venue": m.journal_or_venue if m else "",
                 "doi": m.doi if m else "",
@@ -161,18 +380,28 @@ def get_user_papers(user_id: int) -> Dict[str, Dict[str, Any]]:
 def delete_uploaded_paper(user_id: int, paper_id: int) -> bool:
     with get_session() as session:
         paper = (
-            session.query(UploadedPaper)
-            .filter(UploadedPaper.user_id == user_id, UploadedPaper.id == paper_id)
+            session.query(UploadedFile)
+            .filter(UploadedFile.user_id == user_id, UploadedFile.id == paper_id)
             .first()
         )
         if not paper:
             return False
+        fname = paper.filename
+        session.query(PaperMetadata).filter(PaperMetadata.user_id == user_id, PaperMetadata.paper_id == paper_id).delete()
+        session.query(UploadedFileRecord).filter(UploadedFileRecord.user_id == user_id, UploadedFileRecord.paper_id == paper_id).delete()
         session.delete(paper)
-        return True
+
+    log_user_activity(
+        event_type="PDF Delete",
+        user_id=user_id,
+        status="success",
+        details=f"Deleted uploaded PDF '{fname}'",
+    )
+    return True
 
 
 # ============================================================
-# SUMMARIES, ANALYSES & RESEARCH GAPS
+# SUMMARIES, ANALYSES, GAPS & TRENDS
 # ============================================================
 
 def save_research_summary(
@@ -182,7 +411,7 @@ def save_research_summary(
         row = ResearchSummary(
             user_id=user_id,
             paper_id=paper_id,
-            paper_title=paper_title,
+            paper_title=paper_title[:500],
             summary_type=summary_type,
             summary_text=summary_text,
         )
@@ -230,7 +459,7 @@ def save_research_analysis(user_id: int, paper_id: int, paper_title: str, analys
         row = ResearchAnalysis(
             user_id=user_id,
             paper_id=paper_id,
-            paper_title=paper_title,
+            paper_title=paper_title[:500],
             analysis_json=json.dumps(analysis_dict),
         )
         session.add(row)
@@ -286,9 +515,9 @@ def save_research_gap(
         row = ResearchGap(
             user_id=user_id,
             paper_id=paper_id,
-            paper_title=paper_title,
-            category=category,
-            gap_type=gap_type,
+            paper_title=paper_title[:500],
+            category=category[:200],
+            gap_type=gap_type[:80],
             statement=statement,
             future_direction=future_direction,
             ai_report=ai_report,
@@ -337,8 +566,28 @@ def delete_gap(user_id: int, gap_id: int) -> bool:
         return True
 
 
+def save_research_trends_rows(user_id: int, trend_rows: List[Dict[str, Any]], period_label: str) -> None:
+    if not trend_rows:
+        return
+    with get_session() as session:
+        session.query(ResearchTrend).filter(
+            ResearchTrend.user_id == user_id,
+            ResearchTrend.period_label == period_label,
+        ).delete()
+        for row in trend_rows[:25]:
+            session.add(ResearchTrend(
+                user_id=user_id,
+                topic=str(row.get("Topic", ""))[:200],
+                period_label=period_label[:80],
+                previous_count=int(row.get("previous_count", 0) or 0),
+                current_count=int(row.get("current_count", 0) or 0),
+                growth_pct=row.get("Growth (%)"),
+                classification=str(row.get("Classification", "Stable"))[:80],
+            ))
+
+
 # ============================================================
-# CHAT HISTORY
+# AI CHAT HISTORY
 # ============================================================
 
 def create_conversation_id() -> str:
@@ -356,7 +605,7 @@ def save_chat_message(
     citations: Optional[List[Dict[str, Any]]] = None,
 ) -> int:
     with get_session() as session:
-        row = ChatHistory(
+        row = AIChatHistory(
             user_id=user_id,
             conversation_id=conversation_id,
             conversation_title=conversation_title[:250],
@@ -374,9 +623,9 @@ def save_chat_message(
 def get_user_conversations(user_id: int) -> List[Dict[str, Any]]:
     with get_session() as session:
         rows = (
-            session.query(ChatHistory)
-            .filter(ChatHistory.user_id == user_id)
-            .order_by(ChatHistory.created_at.desc())
+            session.query(AIChatHistory)
+            .filter(AIChatHistory.user_id == user_id)
+            .order_by(AIChatHistory.created_at.desc())
             .all()
         )
         convs: Dict[str, Dict[str, Any]] = {}
@@ -396,9 +645,9 @@ def get_user_conversations(user_id: int) -> List[Dict[str, Any]]:
 def get_conversation_messages(user_id: int, conversation_id: str) -> List[Dict[str, Any]]:
     with get_session() as session:
         rows = (
-            session.query(ChatHistory)
-            .filter(ChatHistory.user_id == user_id, ChatHistory.conversation_id == conversation_id)
-            .order_by(ChatHistory.created_at.asc(), ChatHistory.id.asc())
+            session.query(AIChatHistory)
+            .filter(AIChatHistory.user_id == user_id, AIChatHistory.conversation_id == conversation_id)
+            .order_by(AIChatHistory.created_at.asc(), AIChatHistory.id.asc())
             .all()
         )
         return [
@@ -417,16 +666,15 @@ def get_conversation_messages(user_id: int, conversation_id: str) -> List[Dict[s
 
 def delete_conversation(user_id: int, conversation_id: str) -> int:
     with get_session() as session:
-        deleted = (
-            session.query(ChatHistory)
-            .filter(ChatHistory.user_id == user_id, ChatHistory.conversation_id == conversation_id)
+        return (
+            session.query(AIChatHistory)
+            .filter(AIChatHistory.user_id == user_id, AIChatHistory.conversation_id == conversation_id)
             .delete()
         )
-        return deleted
 
 
 # ============================================================
-# SEARCH HISTORY, DASHBOARD HISTORY & SAVED RESEARCH
+# SEARCH HISTORY, DASHBOARD SNAPSHOTS & SAVED RESEARCH
 # ============================================================
 
 def save_search_history(
@@ -437,7 +685,7 @@ def save_search_history(
     results: List[Dict[str, Any]],
 ) -> int:
     with get_session() as session:
-        row = SearchHistory(
+        row = UserSearchHistory(
             user_id=user_id,
             query=query[:500],
             filters_json=json.dumps(filters),
@@ -447,15 +695,23 @@ def save_search_history(
         )
         session.add(row)
         session.flush()
-        return row.id
+        sid = row.id
+
+    log_user_activity(
+        event_type="Search",
+        user_id=user_id,
+        status="success",
+        details=f"Query '{query[:80]}' -> {len(results)} results",
+    )
+    return sid
 
 
 def get_user_search_history(user_id: int) -> List[Dict[str, Any]]:
     with get_session() as session:
         rows = (
-            session.query(SearchHistory)
-            .filter(SearchHistory.user_id == user_id)
-            .order_by(SearchHistory.created_at.desc())
+            session.query(UserSearchHistory)
+            .filter(UserSearchHistory.user_id == user_id)
+            .order_by(UserSearchHistory.created_at.desc())
             .all()
         )
         return [
@@ -475,8 +731,8 @@ def get_user_search_history(user_id: int) -> List[Dict[str, Any]]:
 def delete_search_history(user_id: int, search_id: int) -> bool:
     with get_session() as session:
         row = (
-            session.query(SearchHistory)
-            .filter(SearchHistory.user_id == user_id, SearchHistory.id == search_id)
+            session.query(UserSearchHistory)
+            .filter(UserSearchHistory.user_id == user_id, UserSearchHistory.id == search_id)
             .first()
         )
         if not row:
@@ -548,11 +804,15 @@ def save_research_paper_record(
 ) -> int:
     title = (paper.get("title") or "Untitled Paper")[:500]
     ext_id = str(paper.get("external_id") or paper.get("doi") or paper.get("paper_url") or title)[:255]
+    authors_list = [a.strip() for a in (paper.get("authors") or []) if a and a.strip()]
+    author_ids = paper.get("author_ids") or []
+    topics_list = [t.strip() for t in (paper.get("topics") or []) if t and t.strip()]
+    field = (paper.get("research_field") or paper.get("research_domain") or "Other")[:120]
 
     with get_session() as session:
         existing = (
-            session.query(SavedResearch)
-            .filter(SavedResearch.user_id == user_id, SavedResearch.external_id == ext_id)
+            session.query(ResearchPaper)
+            .filter(ResearchPaper.user_id == user_id, ResearchPaper.external_id == ext_id)
             .first()
         )
         if existing:
@@ -562,18 +822,16 @@ def save_research_paper_record(
                 existing.notes = notes
             return existing.id
 
-        row = SavedResearch(
+        row = ResearchPaper(
             user_id=user_id,
             external_id=ext_id,
             title=title,
-            authors_json=json.dumps(paper.get("authors", [])),
+            abstract=paper.get("abstract") or "",
             publication_year=paper.get("publication_year"),
             journal_or_venue=(paper.get("journal_or_venue") or "")[:300],
             doi=(paper.get("doi") or "")[:200],
             citation_count=paper.get("citation_count"),
-            abstract=paper.get("abstract") or "",
-            topics_json=json.dumps(paper.get("topics", [])),
-            research_field=(paper.get("research_field") or "Other")[:120],
+            research_domain=field,
             source=(paper.get("source") or "Explorer")[:80],
             paper_url=(paper.get("paper_url") or "")[:500],
             pdf_url=(paper.get("pdf_url") or "")[:500],
@@ -583,30 +841,67 @@ def save_research_paper_record(
         )
         session.add(row)
         session.flush()
+
+        for idx, a_name in enumerate(authors_list, start=1):
+            ext_aid = ""
+            if idx - 1 < len(author_ids) and isinstance(author_ids[idx - 1], dict):
+                ext_aid = str(author_ids[idx - 1].get("id") or "")
+            session.add(PaperAuthor(
+                user_id=user_id,
+                research_paper_id=row.id,
+                author_name=a_name[:200],
+                external_author_id=ext_aid[:255],
+                author_order=idx,
+            ))
+
+        session.add(PaperCategory(user_id=user_id, research_paper_id=row.id, category_name=field))
+        for t in topics_list[:8]:
+            session.add(ResearchKeyword(user_id=user_id, research_paper_id=row.id, keyword=t[:150], source_type="api_topic"))
         return row.id
 
 
 def get_saved_research(user_id: int) -> List[Dict[str, Any]]:
     with get_session() as session:
         rows = (
-            session.query(SavedResearch)
-            .filter(SavedResearch.user_id == user_id)
-            .order_by(SavedResearch.created_at.desc())
+            session.query(ResearchPaper)
+            .filter(ResearchPaper.user_id == user_id, ResearchPaper.uploaded_file_id.is_(None))
+            .order_by(ResearchPaper.created_at.desc())
             .all()
         )
+        paper_ids = [r.id for r in rows]
+        authors_by_pid: Dict[int, List[str]] = {}
+        author_ids_by_pid: Dict[int, List[Dict[str, str]]] = {}
+        kw_by_pid: Dict[int, List[str]] = {}
+
+        if paper_ids:
+            for pa in (
+                session.query(PaperAuthor)
+                .filter(PaperAuthor.research_paper_id.in_(paper_ids))
+                .order_by(PaperAuthor.author_order.asc())
+                .all()
+            ):
+                authors_by_pid.setdefault(pa.research_paper_id, []).append(pa.author_name)
+                author_ids_by_pid.setdefault(pa.research_paper_id, []).append({
+                    "name": pa.author_name,
+                    "id": pa.external_author_id,
+                })
+            for kw in session.query(ResearchKeyword).filter(ResearchKeyword.research_paper_id.in_(paper_ids)).all():
+                kw_by_pid.setdefault(kw.research_paper_id, []).append(kw.keyword)
+
         return [
             {
                 "id": r.id,
                 "external_id": r.external_id,
                 "title": r.title,
-                "authors": _loads(r.authors_json, []),
+                "authors": authors_by_pid.get(r.id, []),
+                "author_ids": author_ids_by_pid.get(r.id, []),
                 "publication_year": r.publication_year,
                 "journal_or_venue": r.journal_or_venue,
                 "doi": r.doi,
                 "citation_count": r.citation_count,
                 "abstract": r.abstract,
-                "topics": _loads(r.topics_json, []),
-                "research_field": r.research_field,
+                "topics": kw_by_pid.get(r.id, []),
+                "research_field": r.research_domain,
                 "source": r.source,
                 "paper_url": r.paper_url,
                 "pdf_url": r.pdf_url,
@@ -622,8 +917,8 @@ def get_saved_research(user_id: int) -> List[Dict[str, Any]]:
 def update_saved_research(user_id: int, saved_id: int, is_favorite: Optional[bool] = None, notes: Optional[str] = None) -> bool:
     with get_session() as session:
         row = (
-            session.query(SavedResearch)
-            .filter(SavedResearch.user_id == user_id, SavedResearch.id == saved_id)
+            session.query(ResearchPaper)
+            .filter(ResearchPaper.user_id == user_id, ResearchPaper.id == saved_id)
             .first()
         )
         if not row:
@@ -638,8 +933,8 @@ def update_saved_research(user_id: int, saved_id: int, is_favorite: Optional[boo
 def delete_saved_research(user_id: int, saved_id: int) -> bool:
     with get_session() as session:
         row = (
-            session.query(SavedResearch)
-            .filter(SavedResearch.user_id == user_id, SavedResearch.id == saved_id)
+            session.query(ResearchPaper)
+            .filter(ResearchPaper.user_id == user_id, ResearchPaper.id == saved_id)
             .first()
         )
         if not row:

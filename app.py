@@ -4,6 +4,7 @@ import streamlit as st
 
 from config import APP_NAME, APP_TAGLINE
 from database.db import init_db
+from modules.admin_ui import render_admin_dashboard
 from modules.auth_ui import (
     handle_logout,
     render_login_register_page,
@@ -65,8 +66,15 @@ NAV_MODULES = [
     "Saved Research",
     "User Profile",
     "Settings",
+    "Admin Activity Dashboard",
     "Logout",
 ]
+
+
+@st.cache_resource
+def _init_database_once():
+    init_db()
+    return True
 
 
 def _restore_user():
@@ -106,7 +114,7 @@ def main():
         initial_sidebar_state="expanded",
     )
 
-    init_db()
+    _init_database_once()
     user = _restore_user()
 
     if "theme" not in st.session_state:
@@ -141,9 +149,16 @@ def main():
         st.rerun()
 
     default_idx = NAV_MODULES.index(st.session_state["nav_page"]) if st.session_state["nav_page"] in NAV_MODULES else 0
+    visible_modules = [
+        m for m in NAV_MODULES
+        if m != "Admin Activity Dashboard" or (user and user.role == "Admin")
+    ]
+    if st.session_state["nav_page"] not in visible_modules:
+        st.session_state["nav_page"] = "Home"
+    default_idx = visible_modules.index(st.session_state["nav_page"])
     selected_page = st.sidebar.radio(
         "Navigation",
-        NAV_MODULES,
+        visible_modules,
         index=default_idx,
     )
     st.session_state["nav_page"] = selected_page
@@ -202,6 +217,8 @@ def main():
         render_profile_page(user)
     elif selected_page == "Settings":
         render_settings_page(user)
+    elif selected_page == "Admin Activity Dashboard":
+        render_admin_dashboard(user)
     elif selected_page == "Logout":
         handle_logout(user)
 

@@ -1,13 +1,12 @@
-"""AI-assisted research gap analysis using Ollama and grounded passage extraction."""
+"""AI-assisted research gap analysis using Cloud AI / Ollama and grounded passage extraction."""
 
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional
 
-import requests
-
 from config import DEFAULT_OLLAMA_MODEL, OLLAMA_CHAT_URL
 from services.pdf_service import detect_research_gaps, suggest_direction
+from services.rag_service import call_llm_chat
 
 OLLAMA_URL = OLLAMA_CHAT_URL
 DEFAULT_MODEL = DEFAULT_OLLAMA_MODEL
@@ -91,38 +90,20 @@ PAPER EXCERPTS:
 {chr(10).join(paper_sections)}
 """
 
-    try:
-        response = requests.post(
-            OLLAMA_URL,
-            json={
-                "model": model,
-                "messages": [{"role": "user", "content": prompt}],
-                "stream": False,
-                "options": {"temperature": 0.2, "num_predict": 1400},
-            },
-            timeout=300,
-        )
-        response.raise_for_status()
-        result = response.json()
-        answer = result.get("message", {}).get("content", "")
-        if not answer:
-            raise RuntimeError("Ollama returned an empty answer.")
+    answer, _, err = call_llm_chat(
+        messages=[{"role": "user", "content": prompt}],
+        model=model,
+        temperature=0.2,
+        max_tokens=1400,
+    )
+    if answer:
         return answer
-
-    except requests.exceptions.ConnectionError as error:
-        raise RuntimeError(
-            "Cannot connect to Ollama. Make sure Ollama is installed and running on your computer."
-        ) from error
-    except requests.exceptions.Timeout as error:
-        raise RuntimeError("Ollama took too long to respond. Try fewer papers.") from error
-    except requests.exceptions.HTTPError as error:
-        raise RuntimeError(
-            f"Ollama returned an HTTP error: {error}. Check that the model is installed using `ollama list`."
-        ) from error
+    raise RuntimeError(
+        err or "AI analysis service is unavailable. Configure AI_API_KEY in environment or start local Ollama."
+    )
 
 
 def find_underexplored_topics(papers: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Identify topics mentioned infrequently across the uploaded paper set."""
     candidate_topics = [
         "Explainable AI", "Federated Learning", "Multimodal Learning",
         "Causal Inference", "Continual Learning", "Bias Mitigation",
@@ -153,7 +134,6 @@ def find_underexplored_topics(papers: Dict[str, Dict[str, Any]]) -> List[Dict[st
 
 
 def generate_grounded_gap_summary(papers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Produce deterministic structured gap findings even when Ollama is offline."""
     author_limitations = []
     category_counts = Counter()
     category_papers: Dict[str, set] = {}

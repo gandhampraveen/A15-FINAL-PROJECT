@@ -243,6 +243,25 @@ def render_main_dashboard(user) -> None:
             fig_field = px.pie(field_df, names="Research Field", values="Count", title="Field Breakdown", template=template)
             st.plotly_chart(fig_field, width="stretch")
 
+    # Frequently Used Technologies across corpus
+    from services.pdf_service import KNOWN_TECHNOLOGIES, KNOWN_ALGORITHMS, extract_entities
+    from collections import Counter as _Counter
+    tech_counts = _Counter()
+    for rec in filtered:
+        txt = f"{rec.get('title', '')} {rec.get('abstract', '')}"
+        if rec.get("filename") and rec["filename"] in uploaded:
+            txt = uploaded[rec["filename"]].get("text", txt)
+        for tech in extract_entities(txt, KNOWN_TECHNOLOGIES + KNOWN_ALGORITHMS):
+            tech_counts[tech] += 1
+    if tech_counts:
+        st.markdown("---")
+        st.write("### 🛠️ Frequently Used Technologies & Algorithms")
+        tech_df = pd.DataFrame([{"Technology / Algorithm": k, "Papers": v} for k, v in tech_counts.most_common(12)])
+        st.plotly_chart(
+            px.bar(tech_df.sort_values("Papers", ascending=True), x="Papers", y="Technology / Algorithm", orientation="h", template=template),
+            width="stretch",
+        )
+
     # D & F: Author preview & Export / Snapshot
     st.markdown("---")
     author_df, _ = compute_author_analytics(filtered)

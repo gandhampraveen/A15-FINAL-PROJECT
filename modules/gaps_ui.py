@@ -140,13 +140,13 @@ def render_gap_analysis_page(user) -> None:
         ).strip()
 
         if st.button(
-            "Analyze Research Gaps with Ollama",
+            "Analyze / Retry Research Gaps with AI",
             type="primary",
             disabled=(not selected_names or len(selected_names) > 4 or not model_name),
         ):
             selected_dict = {name: papers[name] for name in selected_names}
             try:
-                with st.spinner("Ollama is analyzing extracted paper passages..."):
+                with st.spinner("AI is analyzing extracted paper passages..."):
                     report = analyze_research_gaps(selected_dict, model=model_name)
                 st.session_state["ai_gap_report"] = report
                 save_research_gap(
@@ -161,7 +161,10 @@ def render_gap_analysis_page(user) -> None:
                 )
                 st.success("AI research gap synthesis completed and saved to Research History.")
             except Exception as exc:
-                st.error(f"Ollama analysis unavailable: {exc}")
+                st.error(
+                    f"AI gap synthesis unavailable: {exc} "
+                    "Configure AI_API_KEY (Groq/OpenAI/Gemini) in environment variables or start local Ollama, then click Retry."
+                )
 
         if st.session_state.get("ai_gap_report"):
             st.markdown(st.session_state["ai_gap_report"])

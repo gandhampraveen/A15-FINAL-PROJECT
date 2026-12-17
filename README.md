@@ -2,104 +2,59 @@
 
 **Discover Research. Analyze Knowledge. Predict the Future.**
 
-An AI-powered, multi-user scientific research platform built with Python, Streamlit, SQLAlchemy, ChromaDB, Sentence Transformers, Ollama (`llama3.2`), Plotly, NetworkX, PyVis, and live academic literature APIs (OpenAlex, Crossref, Semantic Scholar, arXiv).
+A production-ready, multi-user scientific research platform built with Python, Streamlit, SQLAlchemy (PostgreSQL & SQLite), PyMuPDF/pdfplumber/PyPDF, ChromaDB, Cloud AI / Ollama (`llama3.2`), Plotly, NetworkX, PyVis, SMTP security notifications, and live academic literature APIs (OpenAlex, Crossref, Semantic Scholar, arXiv).
 
 ---
 
 ## 1. Key Capabilities
 
-1. **Authentication & User Isolation**: Secure registration (`bcrypt` hashing), email/username login, Remember Me signed tokens, password reset flow, and strict per-user database and vector-store isolation.
-2. **Persistent Database (SQLite / PostgreSQL-ready)**: SQLAlchemy ORM across 10 domain tables (`Users`, `Uploaded_Papers`, `Paper_Metadata`, `Research_Analysis`, `Research_Summaries`, `Research_Gaps`, `Chat_History`, `Search_History`, `Dashboard_History`, `Saved_Research`).
-3. **ResearchMate AI (RAG Chatbot)**: Page-aware PDF chunking, ChromaDB vector retrieval, Ollama Llama 3.2 synthesis with `[Paper, p. X]` citations, grounded fallback when Ollama is offline, and separate General Research Assistance mode.
-4. **Live Research Paper Explorer**: Real-time search across **OpenAlex**, **Crossref**, **Semantic Scholar**, and **arXiv** with deduplication, filtering, sorting, citations, DOIs, open-access PDF download/ingestion, favourites, and side-by-side comparison.
-5. **Advanced Research Analytics Dashboard**: Global dynamic filters, 7 KPIs, NLP topic extraction, yearly publication trends, Trending Topics growth classification (distinguishing publication growth from citation impact), ID-aware Author Analytics & collaboration networks, and Field Distribution.
-6. **12-Field Paper Analysis & Gap Intelligence**: Structured extraction with page citations, recurring cross-paper challenges, underexplored topics, and AI-assisted gap synthesis separating author-stated limitations from AI-inferred opportunities.
-7. **Interactive Knowledge Graph**: Multi-entity NetworkX + PyVis graph linking Papers, Authors, Topics, Algorithms, Technologies, and Research Methods with search and node inspection.
-8. **Downloadable Reports & Themes**: CSV, Excel (`.xlsx`), PDF (`.pdf`), TXT, and interactive HTML exports, plus Light & Dark UI themes.
+1. **Authentication, Persistent Sessions & Account Recovery**: Normalized email registration, duplicate prevention, `bcrypt` password hashing, `User_Sessions` table for browser refresh persistence, lockout protection after repeated failed logins, password reset/recovery, and strict per-user data isolation.
+2. **PostgreSQL-First Permanent Database (13+ Tables)**: SQLAlchemy 2.0 ORM with connection pooling, `postgres://` URL normalization, health checks (`check_db_health`), and automatic forward migrations (`init_db.py`) across `Users`, `User_Sessions`, `Research_Papers`, `Paper_Authors`, `Paper_Categories`, `Uploaded_Papers`/`Uploaded_Files`, `Research_Summaries`, `Research_Keywords`, `Research_Trends`, `Search_History`, `User_Activity_Logs`, `Chat_History`, and `Notifications`.
+3. **Persistent PDF Upload & Multi-Engine Extraction**: Validates `.pdf` headers, size limits, corruption, and password protection; extracts text and sections (`Title`, `Authors`, `Abstract`, `Introduction`, `Methodology`, `Results`, `Conclusion`, `References`, `Keywords`) using **PyMuPDF**, **pdfplumber**, and **PyPDF**; stores binary PDFs in PostgreSQL (`BYTEA`) so uploads and downloads survive Render restarts; supports manual metadata editing.
+4. **AI Research Analysis & ResearchMate AI (RAG)**: Supports Cloud LLM APIs (`GROQ_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `AI_API_KEY` + `AI_BASE_URL`) on Render and local Ollama (`llama3.2`) with automatic RAG re-indexing from PostgreSQL and grounded extractive fallbacks.
+5. **Live Research Paper Explorer**: Real-time deduplicated discovery across **OpenAlex**, **Crossref**, **Semantic Scholar**, and **arXiv** with year/domain filters, sorting, citations, DOIs, and library saving.
+6. **Research Analytics & Admin Activity Dashboard**: Interactive Plotly charts, KPIs, trending topic growth, author analytics, and a role-protected **Admin Activity Dashboard** tracking registrations, logins, logouts, failed attempts, and email notifications.
+7. **SMTP Email Security Notifications**: Sends activity alerts (Registration, Login, Logout, Failed Login, Password Reset) to `ADMIN_NOTIFICATION_EMAIL` (`gandhamproveen@gmail.com`) with retries, rate limiting, and non-blocking delivery logging—never exposing passwords, hashes, tokens, or API keys.
 
 ---
 
-## 2. Project Structure
+## 2. Render Production Deployment Guide
 
-```text
-├── app.py                     # Main Streamlit application & 20-module router
-├── config.py                  # Environment & path configuration
-├── init_db.py                 # Standalone database initialization script
-├── ai_gap_analysis.py         # Ollama & grounded research gap analysis
-├── knowledge_graph.py         # Multi-entity NetworkX + PyVis graph engine
-├── requirements.txt           # Python dependencies
-├── .env.example               # Environment variable template
-├── database/
-│   ├── db.py                  # SQLAlchemy engine & session scope
-│   └── models.py              # 10 ORM models with user_id isolation
-├── services/
-│   ├── auth_service.py        # Registration, bcrypt auth, tokens, profile
-│   ├── history_service.py     # User-scoped persistence & history CRUD
-│   ├── pdf_service.py         # PDF validation, extraction, 12-field analysis
-│   ├── rag_service.py         # Chunking, embeddings, ChromaDB, Ollama chat
-│   ├── academic_api_service.py# OpenAlex, Crossref, Semantic Scholar, arXiv
-│   ├── analytics_service.py   # KPIs, NLP topics, trends, author analytics
-│   └── export_service.py      # CSV, Excel (.xlsx), and PDF report exports
-├── modules/                   # Modular Streamlit UI pages
-│   ├── styles.py
-│   ├── auth_ui.py
-│   ├── dashboard_ui.py
-│   ├── explorer_ui.py
-│   ├── papers_ui.py
-│   ├── gaps_ui.py
-│   ├── chatbot_ui.py
-│   ├── kg_ui.py
-│   └── history_ui.py
-├── tests/
-│   └── test_platform.py       # Automated pytest verification suite
-├── data/                      # SQLite DB, uploaded PDFs, ChromaDB vectors
-└── outputs/                   # Generated interactive HTML graphs
-```
+This repository includes `render.yaml`, `Procfile`, and `.streamlit/config.toml` configured for Render:
+
+1. Push repository to GitHub (`main` branch).
+2. In Render Dashboard, choose **New + -> Blueprint** (uses `render.yaml`) or create a **Web Service** + **PostgreSQL** database:
+   - **Build Command**: `pip install -r requirements.txt && python init_db.py`
+   - **Start Command**: `streamlit run app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true`
+   - **Health Check Path**: `/_stcore/health`
+3. Set these **Environment Variables** in Render (never commit secrets to GitHub):
+   - `DATABASE_URL`: Linked from Render PostgreSQL database
+   - `APP_SECRET_KEY`: Random 64-char secret string
+   - `ADMIN_NOTIFICATION_EMAIL`: `gandhamproveen@gmail.com`
+   - `ADMIN_EMAILS`: `gandhamproveen@gmail.com`
+   - `SMTP_HOST`: `smtp.gmail.com`, `SMTP_PORT`: `587`, `SMTP_USE_TLS`: `true`
+   - `SMTP_USER`: Your Gmail address
+   - `SMTP_PASSWORD`: Your 16-character Gmail **App Password**
+   - `AI_API_KEY` (or `GROQ_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`) for cloud AI synthesis on Render
 
 ---
 
-## 3. Installation & Setup (VS Code / Windows)
+## 3. Local Development Setup (VS Code / Windows)
 
 ```powershell
-# 1. Create and activate virtual environment
 python -m venv .venv
 .\.venv\Scripts\activate
-
-# 2. Install dependencies
 pip install -r requirements.txt
-
-# 3. Configure environment variables (optional)
 copy .env.example .env
-
-# 4. Initialize database tables
 python init_db.py
-```
-
----
-
-## 4. API & Ollama Configuration
-
-- **Ollama (Local LLM)**: Install Ollama, start the service (`ollama serve`), and pull the default model:
-  ```powershell
-  ollama pull llama3.2
-  ```
-  If Ollama is not running, PDF analysis, RAG passage retrieval with page citations, analytics, and academic API discovery still work with graceful fallbacks.
-- **Academic APIs**: OpenAlex, Crossref, and arXiv work without keys. Optional environment variables in `.env`:
-  - `OPENALEX_EMAIL` / `CROSSREF_MAILTO`: polite pool identifiers for higher throughput.
-  - `SEMANTIC_SCHOLAR_API_KEY`: optional key to avoid public rate limits (`HTTP 429`).
-- **PostgreSQL Migration**: Update `DATABASE_URL` in `.env` (for example `postgresql+psycopg2://user:password@localhost:5432/literature_tracker`) and run `python init_db.py`.
-
----
-
-## 5. Running the Application
-
-```powershell
 .\.venv\Scripts\streamlit.exe run app.py
 ```
 
+*(Optional local enhancement: install `sentence-transformers` and run `ollama serve` + `ollama pull llama3.2` for local offline LLM inference.)*
+
 ---
 
-## 6. Running Automated Tests
+## 4. Running End-to-End Automated Tests
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

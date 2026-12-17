@@ -212,6 +212,8 @@ def render_explorer_page(user) -> None:
                                         "title": paper["title"],
                                         "authors": paper.get("authors") or extracted["authors"],
                                         "abstract": paper.get("abstract") or "",
+                                        "sections": extracted.get("sections") or {},
+                                        "keywords": paper.get("topics") or extracted.get("keywords") or [],
                                         "publication_year": paper.get("publication_year") or extracted["publication_year"],
                                         "journal_or_venue": paper.get("journal_or_venue") or "",
                                         "doi": paper.get("doi") or extracted["doi"],
@@ -222,6 +224,7 @@ def render_explorer_page(user) -> None:
                                         "paper_url": paper.get("paper_url") or "",
                                         "pdf_url": paper.get("pdf_url") or "",
                                     },
+                                    file_bytes=pdf_bytes,
                                 )
                                 chunks = index_paper_in_rag(user.id, pid, safe_fname, extracted["pages"])
                                 mark_paper_indexed(user.id, pid, chunks > 0)
